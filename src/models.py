@@ -1,7 +1,6 @@
 import torch
 from torch import nn
 from torchvision.ops import FeaturePyramidNetwork as FPN
-from transformers import DistilBertModel
 
 from collections import OrderedDict
 
@@ -357,6 +356,8 @@ class PreTrainedTransformerCrossModalReconstructionModel(nn.Module):
         self.attn_mask = Mask(num_tokens=max_length, win_size=win_size, device=device)
         self.pos_embed = nn.Embedding(max_length, d_model)
         self.positions = torch.arange(0, max_length).unsqueeze(0).to(device)
+        from transformers import DistilBertModel
+
         self.transformer = DistilBertModel.from_pretrained(
             "distilbert-base-uncased", torch_dtype=torch.float32, attn_implementation="sdpa"
         ).transformer
@@ -935,10 +936,24 @@ class Model(nn.Module):
         return x[0].permute((0, 2, 1)), x[1].permute((0, 2, 1))
 
     def get_reconstruction_pairs(self, audio, video):
-        reconstructed = [
-            self.reconstruction_model(audio) if modality["input"] == "audio" else self.reconstruction_model(video)
-            for modality in self.reconstruction_modality
-        ]
+        # Each modality keeps its own forward during training: sharing the
+        # repeated audio reconstruction changes dropout RNG consumption and the
+        # backward accumulation order, moving validation AP outside the
+        # baseline tolerance. Evaluation is deterministic, so there the
+        # repeated forward is shared and the result stays bit for bit equal.
+        if self.training:
+            reconstructed = [
+                self.reconstruction_model(audio) if modality["input"] == "audio" else self.reconstruction_model(video)
+                for modality in self.reconstruction_modality
+            ]
+        else:
+            cache = {}
+            reconstructed = []
+            for modality in self.reconstruction_modality:
+                key = modality["input"]
+                if key not in cache:
+                    cache[key] = self.reconstruction_model(audio if key == "audio" else video)
+                reconstructed.append(cache[key])
         pairs = [
             (
                 {"target": audio, "prediction": reconstructed_}
@@ -973,28 +988,7 @@ class Model(nn.Module):
         else:
             raise Exception(f"operation {self.operation} is not supported")
 
-    def forward(self, src):
-        # Inputs
-        video, audio = self.get_model_inputs(src)
-
-        # Reconstruction target/prediction pairs & corresponding dissimilarity
-        pairs, dissimilarity = self.get_reconstruction_pairs(audio, video)
-
-        # Encoder inputs
-        encoder_inputs = self.get_encoder_inputs(pairs)
-
-        # Processing
-        if self.model_type["encoder"] in ["transformer"]:
-            encoder_inputs = encoder_inputs.permute((0, 2, 1))
-        features = self.encoder_model(encoder_inputs)
-
-        # Outputs
-        logits = self.classification(features)
-        boundaries = self.regression(features)
-        outputs = [torch.cat((l, b), dim=1).permute((0, 2, 1)) for l, b in zip(logits, boundaries)]
-        return outputs, dissimilarity
-
-    def get_features(self, src):
+    def _forward_with_features(self, src):
         # Inputs
         video, audio = self.get_model_inputs(src)
 
@@ -1014,3 +1008,10 @@ class Model(nn.Module):
         boundaries = self.regression(features)
         outputs = [torch.cat((l, b), dim=1).permute((0, 2, 1)) for l, b in zip(logits, boundaries)]
         return outputs, dissimilarity, features
+
+    def forward(self, src):
+        outputs, dissimilarity, _ = self._forward_with_features(src)
+        return outputs, dissimilarity
+
+    def get_features(self, src):
+        return self._forward_with_features(src)

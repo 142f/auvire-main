@@ -18,6 +18,127 @@ def _iter_files_stably(directory):
             yield root, name
 
 
+def _ensure_stable_order(videos):
+    """Sort only manifests that are not already in canonical path order."""
+    keys = [_path_sort_key(video[0]) for video in videos]
+    if any(current > following for current, following in zip(keys, keys[1:])):
+        videos.sort(key=lambda video: _path_sort_key(video[0]))
+
+
+def _lavdf_feature_dir(split):
+    """Prefer the published embedding tree, then the flat local split directory."""
+    nested = os.path.join("data", "LAV-DF_emb", split)
+    if os.path.isdir(nested):
+        return nested
+    return os.path.join("data", split)
+
+
+def _lavdf_metadata_path():
+    nested = os.path.join("data", "LAV-DF_emb", "metadata.min.json")
+    if os.path.exists(nested):
+        return nested
+    return os.path.join("data", "metadata.min.json")
+
+
+def _lavdf_metadata_key(root, metadata):
+    """Match either ``<split>/<id>/<nest>`` embeddings or flat ``<split>/<id>`` clips."""
+    parts = [part for part in root.replace("\\", "/").split("/") if part]
+    candidates = []
+    if len(parts) >= 3:
+        candidates.append("/".join(parts[-3:-1]) + ".mp4")
+    if len(parts) >= 2:
+        candidates.append("/".join(parts[-2:]) + ".mp4")
+    for key in candidates:
+        if key in metadata:
+            return key
+    raise KeyError(candidates[0] if candidates else root)
+
+
+def period2target(fake_periods, max_length):
+    """Convert temporal fake periods to the shared localization target format."""
+    tfl_target = torch.zeros((max_length, 3))
+    for fake_period in fake_periods:
+        start = int(fake_period[0] * 25)
+        end = int(fake_period[1] * 25)
+        # Out-of-range periods keep the original index fill, including its error.
+        if start < 0 or end >= max_length:
+            tfl_target[start : end + 1, 0] = 1
+            for i in range(start, end + 1):
+                tfl_target[i, 1] = i - start
+                tfl_target[i, 2] = end - i
+            continue
+        if end < start:
+            continue
+        tfl_target[start : end + 1, 0] = 1
+        offsets = torch.arange(end - start + 1, dtype=tfl_target.dtype)
+        tfl_target[start : end + 1, 1] = offsets
+        tfl_target[start : end + 1, 2] = offsets.flip(0)
+    return tfl_target
+
+
+def _prefix_view(array, length):
+    """Prefix view without an extra copy.
+
+    The returned tensor keeps the source buffer alive (npz arrays own their
+    bytes, the read-only memmap is held through ``base``), so the values stay
+    valid after the file object is released. Cloning here would duplicate every
+    feature once per sample without changing any value.
+    """
+    return torch.from_numpy(np.ascontiguousarray(array[:length]))
+
+
+def _load_compact_features(data_path, max_length):
+    """Load the unpadded prefix shared by the video and audio streams."""
+    base_path = os.path.splitext(data_path)[0]
+    video_npy = f"{base_path}.video.npy"
+    audio_npy = f"{base_path}.audio.npy"
+    if not (os.path.exists(video_npy) and os.path.exists(audio_npy)):
+        with np.load(data_path, allow_pickle=False) as data:
+            video_np = data["video_features"]
+            audio_np = data["audio_features"]
+            length = min(int(video_np.shape[0]), int(audio_np.shape[0]), max_length)
+            return _prefix_view(video_np, length), _prefix_view(audio_np, length)
+
+    # The read-only mappings stay alive through the returned tensors' ``base``
+    # and are released together with them; no explicit close and no copy.
+    video_array = np.load(video_npy, mmap_mode="c", allow_pickle=False)
+    audio_array = np.load(audio_npy, mmap_mode="c", allow_pickle=False)
+    length = min(int(video_array.shape[0]), int(audio_array.shape[0]), max_length)
+    return _prefix_view(video_array, length), _prefix_view(audio_array, length)
+
+
+def _load_padded_features(data_path, max_length):
+    """Load numeric features and copy them once into fixed-size tensors."""
+    video, audio = _load_compact_features(data_path, max_length)
+    video_features = torch.zeros((max_length, video.shape[1]), dtype=video.dtype)
+    audio_features = torch.zeros((max_length, audio.shape[1]), dtype=audio.dtype)
+    if video.shape[0]:
+        video_features[: video.shape[0]].copy_(video)
+        audio_features[: audio.shape[0]].copy_(audio)
+    return video_features, audio_features
+
+
+def pad_feature_batch(features, max_length, device="cpu", non_blocking=False):
+    """Right-pad a batch of feature tensors with zeros up to ``max_length``."""
+    if torch.is_tensor(features):
+        if features.shape[1] == max_length:
+            return features.to(device, non_blocking=non_blocking)
+        out = features.new_zeros((features.shape[0], max_length, features.shape[2]), device=torch.device(device))
+        width = min(features.shape[1], max_length)
+        if width:
+            out[:, :width].copy_(features[:, :width].to(device, non_blocking=non_blocking))
+        return out
+
+    width = features[0].shape[1]
+    dtype = features[0].dtype
+    out = torch.zeros((len(features), max_length, width), dtype=dtype, device=torch.device(device))
+    for index, tensor in enumerate(features):
+        count = min(tensor.shape[0], max_length)
+        if count:
+            out[index, :count].copy_(tensor[:count].to(device, non_blocking=non_blocking))
+    return out
+
+
 class LAVDF(Dataset):
 
     def __init__(self, backbone, split, max_length, showsize=True):
@@ -29,15 +150,15 @@ class LAVDF(Dataset):
         if os.path.exists(f"utils/lavdf_{split}.json"):
             with open(f"utils/lavdf_{split}.json", "r") as hundle:
                 self.videos = json.load(hundle)
-            self.videos.sort(key=lambda video: _path_sort_key(video[0]))
+            _ensure_stable_order(self.videos)
         else:
-            directory = f"data/LAV-DF_emb/{split}"
-            with open("data/LAV-DF_emb/metadata.min.json", "r") as f:
+            directory = _lavdf_feature_dir(split)
+            with open(_lavdf_metadata_path(), "r") as f:
                 metadata = {x["file"]: (int(x["modify_video"]), int(x["modify_audio"]), x["fake_periods"]) for x in json.load(f)}
             self.videos = []
             for root, name in _iter_files_stably(directory):
                 if name == "features.npz":
-                    fn = "/".join(os.path.dirname(root).replace("\\", "/").split("/")[-2:]) + ".mp4"
+                    fn = _lavdf_metadata_key(root, metadata)
                     video_target, audio_target, fake_periods = metadata[fn]
                     self.videos.append((os.path.join(root, name), video_target, audio_target, fake_periods))
             self.videos.sort(key=lambda video: _path_sort_key(video[0]))
@@ -57,32 +178,21 @@ class LAVDF(Dataset):
         return len(self.videos)
 
     def period2target(self, fake_periods):
-        tfl_target = torch.zeros((self.max_length, 3))
-        for fake_period in fake_periods:
-            fake_period_indx = [int(x * 25) for x in fake_period]
-            tfl_target[fake_period_indx[0] : fake_period_indx[1] + 1, 0] = 1
-            for i in range(fake_period_indx[0], fake_period_indx[1] + 1):
-                tfl_target[i, 1] = i - fake_period_indx[0]
-                tfl_target[i, 2] = fake_period_indx[1] - i
-        return tfl_target
+        return period2target(fake_periods, self.max_length)
 
     def __getitem__(self, idx):
         if torch.is_tensor(idx):
             idx = idx.tolist()
 
+        data_path = f"index={idx}"
         try:
             data_path, video_target, audio_target, fake_periods = self.videos[idx]
             if self.backbone == "avhubert":
                 data_path = data_path.replace("mediapipe/", "").replace("LAV-DF_emb", "LAV-DF_emb_avhubert")
-            data = np.load(data_path, allow_pickle=True)
-            video_features = torch.tensor(data["video_features"])
-            audio_features = torch.tensor(data["audio_features"])
-            t = min(video_features.shape[0], audio_features.shape[0], self.max_length)
-            video_features = torch.concat([video_features[:t, :], torch.zeros([self.max_length - t, video_features.shape[1]])])
-            audio_features = torch.concat([audio_features[:t, :], torch.zeros([self.max_length - t, audio_features.shape[1]])])
+            video_features, audio_features = _load_compact_features(data_path, self.max_length)
             tfl_target = self.period2target(fake_periods)
             return [video_features, audio_features, tfl_target, fake_periods]
-        except:
+        except (OSError, ValueError, KeyError, IndexError, TypeError):
             return None
 
 
@@ -123,7 +233,7 @@ class AVDeepFake1M(Dataset):
     def read_json_file(self, filename):
         with open(filename, "r") as hundle:
             self.videos = json.load(hundle)
-        self.videos.sort(key=lambda video: _path_sort_key(video[0]))
+        _ensure_stable_order(self.videos)
 
     def write_json_file(self, filename, variable):
         with open(filename, "w") as hundle:
@@ -164,30 +274,19 @@ class AVDeepFake1M(Dataset):
         return metadata
 
     def period2target(self, fake_segments):
-        tfl_target = torch.zeros((self.max_length, 3))
-        for fake_period in fake_segments:
-            fake_period_indx = [int(x * 25) for x in fake_period]
-            tfl_target[fake_period_indx[0] : fake_period_indx[1] + 1, 0] = 1
-            for i in range(fake_period_indx[0], fake_period_indx[1] + 1):
-                tfl_target[i, 1] = i - fake_period_indx[0]
-                tfl_target[i, 2] = fake_period_indx[1] - i
-        return tfl_target
+        return period2target(fake_segments, self.max_length)
 
     def __getitem__(self, idx):
         if torch.is_tensor(idx):
             idx = idx.tolist()
 
+        data_path = f"index={idx}"
         try:
             data_path, video_target, audio_target, visual_fake_segments, audio_fake_segments, fake_periods = self.videos[idx]
             if self.backbone == "avhubert":
                 data_path = data_path.replace("mediapipe/", "").replace("AV-Deepfake1M_emb", "AV-Deepfake1M_emb_avhubert")
-            data = np.load(data_path, allow_pickle=True)
-            video_features = torch.tensor(data["video_features"])
-            audio_features = torch.tensor(data["audio_features"])
-            t = min(video_features.shape[0], audio_features.shape[0], self.max_length)
-            video_features = torch.concat([video_features[:t, :], torch.zeros([self.max_length - t, video_features.shape[1]])])
-            audio_features = torch.concat([audio_features[:t, :], torch.zeros([self.max_length - t, audio_features.shape[1]])])
+            video_features, audio_features = _load_compact_features(data_path, self.max_length)
             tfl_target = self.period2target(fake_periods)
             return [video_features, audio_features, tfl_target, fake_periods]
-        except:
+        except (OSError, ValueError, KeyError, IndexError, TypeError):
             return None
