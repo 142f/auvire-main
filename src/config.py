@@ -40,7 +40,14 @@ DEFAULT_LAVDF = {
         # first epoch on. AUVIRE_SOFT_CLS=0 restores the published hard-target
         # baseline. 0 new parameters, no architectural change.
         "params": {"alpha": 0.98, "gamma": 2,
-                   "soft_classification": True, "soft_classification_floor": 0.0},
+                   "soft_classification": True, "soft_classification_floor": 0.0,
+                   # N5: cross-video listwise ranking weight. 0.0 = published behaviour;
+                   # margin is the logit-difference temperature (1.0 = plain RankNet).
+                   "global_rank": 0.0, "global_rank_margin": 1.0, "global_rank_k": 256,
+                   # N5-B: per-segment max supervision. 0.0 = off (published behaviour).
+                   "instance_max": 0.0, "instance_iou": 0.9,
+                   # N5-C: instance dropout (multi-segment video -> single-instance).
+                   "instance_dropout": 0.0, "instance_replace": 0.0},
     },
     "optimization": {
         "lr": 0.001,

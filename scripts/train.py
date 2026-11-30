@@ -35,6 +35,24 @@ def main():
         cfg["criterion"]["params"]["soft_classification"] = os.environ["AUVIRE_SOFT_CLS"].strip().lower() in {"1", "true", "yes", "on"}
     if os.environ.get("AUVIRE_SOFT_FLOOR"):
         cfg["criterion"]["params"]["soft_classification_floor"] = float(os.environ["AUVIRE_SOFT_FLOOR"])
+    if os.environ.get("AUVIRE_GLR"):
+        # N5 arm: cross-video listwise ranking weight (0 = off, published behaviour).
+        cfg["criterion"]["params"]["global_rank"] = float(os.environ["AUVIRE_GLR"])
+    if os.environ.get("AUVIRE_GLR_MARGIN"):
+        cfg["criterion"]["params"]["global_rank_margin"] = float(os.environ["AUVIRE_GLR_MARGIN"])
+    if os.environ.get("AUVIRE_GLR_K"):
+        cfg["criterion"]["params"]["global_rank_k"] = int(os.environ["AUVIRE_GLR_K"])
+    if os.environ.get("AUVIRE_MIL"):
+        # N5-B arm: per-segment max supervision weight (0 = off).
+        cfg["criterion"]["params"]["instance_max"] = float(os.environ["AUVIRE_MIL"])
+    if os.environ.get("AUVIRE_IDROP"):
+        # N5-C arm: instance-dropout probability (0 = off, published behaviour).
+        cfg["criterion"]["params"]["instance_dropout"] = float(os.environ["AUVIRE_IDROP"])
+    if os.environ.get("AUVIRE_IREPL"):
+        # N5-C1 arm: counterfactual instance removal built from real frames.
+        cfg["criterion"]["params"]["instance_replace"] = float(os.environ["AUVIRE_IREPL"])
+    if os.environ.get("AUVIRE_MIL_IOU"):
+        cfg["criterion"]["params"]["instance_iou"] = float(os.environ["AUVIRE_MIL_IOU"])
     if os.environ.get("AUVIRE_INIT_CKPT"):
         # Warm start from an existing checkpoint (post-hoc arms only).
         cfg["init_checkpoint"] = os.environ["AUVIRE_INIT_CKPT"]
