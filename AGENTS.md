@@ -12,12 +12,12 @@
 - 问题：LAV-DF 音视频深度伪造**时序定位**，主指标 AP@0.95。
 - 创新点 **S1：度量对齐软分类目标**——把"帧是假的"二值标签换成"该帧自己回归的区间与 GT 的 IoU"（detach 后算），使分数从第 1 个 epoch 起按定位质量排序。**0 新增参数、0 结构改动、解码不变。**
 
-## 2 现状速查（2026-11-25 核对）
+## 2 现状速查（2026-11-30 核对）
 
 | 项 | 值 |
 |---|---|
-| 本地仓库 | `E:\Project\auvire-main`，分支 `feat/s1-only` @ `c46e742`（= `4ebb57e` S1 + `c46e742` 台账），**交付主线** |
-| GitHub | `142f/auvire-main`，default `main`；只剩 `main`(978002e) 与 `feat/s1-only`(c46e742) |
+| 本地仓库 | `E:\Project\auvire-main`，分支 **`main` @ `135b1c5`**（2026-11-30 用 merge --no-ff 并入 创新点1→4 全部节点），**唯一主展示分支** |
+| GitHub | `142f/auvire-main`，default `main`（已复核 symref=refs/heads/main）；`main`(135b1c5) + 历史分支 `feat/n5`(3c80757)、`feat/s1-only`(967c1ab) |
 | tag | `archive/maqs`(b98f280, MAQS 全史)、本地 `baseline-probe`(5e21901) |
 | 恢复 MAQS | `git push origin archive/maqs:refs/heads/feat/maqs` |
 | 服务器 | `ssh root@10.252.18.70 -p 30356`（密码认证），单机 GPU |
@@ -30,7 +30,7 @@
 
 ## 3 版本节点
 
-### 3.1 `main`（基线，tip 978002e）
+### 3.1 `main` 基线段（#1–#10，tip 978002e；其后节点已并入主线，见 3.3）
 
 | # | 哈希 | 日期 | 提交 | 改数值 |
 |--:|---|---|---|---|
@@ -52,6 +52,26 @@
 - `4ebb57e`（S1 方法提交）：10 文件 +287/−71，核心只有 `src/losses.py` focal 分支 29 行。
 - `5e21901` = main + 只读边界诊断/解码开关（基线臂 R1 的服务器版本，本地 tag `baseline-probe`）。
 - `b98f280` = MAQS 全史 + S1 定稿前版本（`archive/maqs`），`feat/maqs` 已从 GitHub 删除（tag 保活）。
+
+### 3.3 主线合并（2026-11-30，`merge --no-ff`，0 冲突）
+
+合并提交 **`135b1c5`**：`main`(978002e) ← `feat/n5`(3d8370b)。合并前 `main` 是 `feat/n5` 的祖先（`feat/n5..main` = 0 提交），故无冲突、无需 cherry-pick。
+
+| 序 | 提交 | 创新点归属 | 改数值 |
+|--:|---|---|---|
+| — | `978002e` | 创新点1 标签口径（本来就在 main） | 有 |
+| 1 | `5e21901` | 基础设施：只读边界诊断 + 解码开关（默认关），R1 基线臂复现必需 | 否 |
+| 2 | `4ebb57e` | 创新点2 S1 软分类目标 | 有（→84.43） |
+| 3 | `c46e742` | 文档：D1–D7 台账 | 否 |
+| 4 | `967c1ab` | 创新点3 收敛补训协议 F5b + 仓库裁剪 | 有（→85.58） |
+| 5 | `3c80757` | 创新点4 N5 九臂否证 + docs/n5（含删除 4 份失效 md） | 否 |
+| 6 | `3d8370b` | `chore: .gitignore` 补 `/.tmp/`、`.cache/` | 否 |
+
+- 回滚锚点：tag `pre-merge-20261130`(=978002e)、bundle `vault/90-归档/pre-merge-20261130.bundle`（`git bundle verify` 通过）、`pre-merge-20261130.sha`。
+- 回滚：未推送 `git reset --hard pre-merge-20261130`；已推送 `git revert -m 1 135b1c5`。
+- 合并后校验：`git fsck` 无 error（仅 dangling）、`py -3 -m py_compile` 全通、`AUVIRE_*` 开关 22 处齐（`scripts/train.py` 17、`src/config.py` 1 行含 7 键）。
+- `feat/s1-only`、`feat/n5` 保留为历史分支（不删）；`delivery/f5b` 与 `feat/s1-only` tip 相同，无独立节点，未纳入。
+- 2026-11-30 追加：`项目系统分析与创新路线.md`（826 行）按用户要求**恢复**，blob `10f3b9a` 与 `967c1ab` 版本逐字节相同；同批删除的另 3 份（2 份性能优化 + 11-10 交接记忆）保持删除。
 
 ## 4 指标、证据与口径纪律
 
