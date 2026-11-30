@@ -4,6 +4,7 @@ from sklearn.metrics import average_precision_score
 from tqdm import tqdm
 
 import os
+import random
 import datetime
 import json
 import re
@@ -20,6 +21,95 @@ from src.seed import seed_everything
 from src.perf_monitor import stage, batches
 
 _EPOCH_LOG = os.path.join("runs", "epoch_times.jsonl")
+
+
+def drop_one_instance(video, audio, labels, p, rng=None):
+    """N5-C: turn a multi-segment video into a single-instance one by removing the
+    evidence and the labels of one of its GT segments (in place).
+
+    Measured motivation (diag_n10, 3k, frozen S1 weights): for the 342 two-segment test
+    videos the second segment's best score is 0.9607 with the first segment present but
+    0.9957 once the first segment's frames are neutralised (share >=0.99: 8.5% -> 77.5%,
+    91.5% of videos improve). The detector can see the second instance; it is suppressed
+    by the presence of the first. Making the model train on such a video as a
+    single-instance sample removes that dependency.
+
+    Returns the (possibly) modified data dict. Videos with fewer than two segments are
+    left untouched, so the batch always keeps at least one positive.
+    """
+    rng = rng or random
+    if p <= 0.0 or rng.random() > p:
+        return video, audio, labels
+    t = labels.shape[1]
+    vid, aud, lab = video.clone(), audio.clone(), labels.clone()
+    for b in range(lab.shape[0]):
+        mask = lab[b, :, 0]
+        if float(mask.sum()) == 0.0:
+            continue
+        prev = torch.cat([torch.zeros(1, device=mask.device, dtype=mask.dtype), mask[:-1]])
+        starts = torch.nonzero((mask > 0) & (prev == 0)).flatten()
+        ends = torch.nonzero((mask == 0) & (prev > 0)).flatten()
+        if ends.numel() < starts.numel():
+            ends = torch.cat([ends, torch.tensor([t], device=mask.device)])
+        if starts.numel() < 2:
+            continue
+        j = int(rng.randrange(starts.numel()))
+        s, e = int(starts[j]), int(min(ends[j], t))
+        vid[b, s:e, :] = 0.0
+        aud[b, s:e, :] = 0.0
+        lab[b, s:e, :] = 0.0
+    return vid, aud, lab
+
+
+def replace_one_instance(video, audio, labels, p, rng=None):
+    """N5-C1: counterfactual instance removal with *real* evidence instead of zeros.
+
+    IDT (zeros) failed even on its target population (two-segment AP 55.30 -> 52.20 under
+    the 2-epoch warm start), and zeroed features are a perfect reconstruction -- an
+    artificial pattern that also creates hard seams. Here the dropped segment's frames are
+    instead overwritten with real frames copied from the same video's non-fake region, so
+    the region keeps natural statistics while carrying no forgery evidence, and its labels
+    are removed. Same single-variable role as IDT, different construction of the
+    counterfactual.
+    """
+    rng = rng or random
+    if p <= 0.0 or rng.random() > p:
+        return video, audio, labels
+    t = labels.shape[1]
+    vid, aud, lab = video.clone(), audio.clone(), labels.clone()
+    for b in range(lab.shape[0]):
+        mask = lab[b, :, 0]
+        prev = torch.cat([torch.zeros(1, device=mask.device, dtype=mask.dtype), mask[:-1]])
+        starts = torch.nonzero((mask > 0) & (prev == 0)).flatten()
+        ends = torch.nonzero((mask == 0) & (prev > 0)).flatten()
+        if ends.numel() < starts.numel():
+            ends = torch.cat([ends, torch.tensor([t], device=mask.device)])
+        if starts.numel() < 2:
+            continue
+        j = int(rng.randrange(starts.numel()))
+        s, e = int(starts[j]), int(min(ends[j], t))
+        ln = e - s
+        real = torch.nonzero(mask == 0).flatten()
+        if ln <= 0 or real.numel() < ln:
+            continue
+        # longest run of consecutive real frames, used as the donor window
+        runs, cur = [], []
+        for idx in real.tolist():
+            if cur and idx != cur[-1] + 1:
+                runs.append(cur); cur = []
+            cur.append(idx)
+        if cur:
+            runs.append(cur)
+        runs = [r for r in runs if len(r) >= ln]
+        if not runs:
+            continue
+        run = max(runs, key=len)
+        off = int(rng.randrange(len(run) - ln + 1))
+        donor = torch.tensor(run[off:off + ln], device=mask.device)
+        vid[b, s:e, :] = vid[b, donor, :]
+        aud[b, s:e, :] = aud[b, donor, :]
+        lab[b, s:e, :] = 0.0
+    return vid, aud, lab
 
 
 def _epoch_log_path():
@@ -270,6 +360,12 @@ class Experiment:
         self.use_do = cfg["model"]["conv"]["use_do"]
         self.dropout = cfg["model"]["dropout"]
         self.criterion_composition = cfg["criterion"]["composition"]
+        self.criterion_params = dict(cfg["criterion"].get("params") or {})
+        # N5-C: probability of turning a multi-segment video into a single-instance one
+        # by deleting one GT segment (evidence and label). 0.0 = published behaviour.
+        self.instance_dropout = float(self.criterion_params.get("instance_dropout", 0.0))
+        # N5-C1: same switch, but the counterfactual is built from real frames.
+        self.instance_replace = float(self.criterion_params.get("instance_replace", 0.0))
         self.alpha = cfg["criterion"]["params"]["alpha"]
         self.gamma = cfg["criterion"]["params"]["gamma"]
         self.lr = cfg["optimization"]["lr"]
@@ -320,12 +416,36 @@ class Experiment:
             device=self.device,
         )
 
+    def _load_initial_weights(self):
+        """Optional warm start (AUVIRE_INIT_CKPT) for post-hoc arms.
+
+        Only the parameters that exist in both models are copied; the quality
+        branch of a warm-started MAQS arm is expected to be listed as missing.
+        """
+        path = self.cfg.get("init_checkpoint")
+        if not path:
+            return
+        payload = torch.load(path, map_location=self.device, weights_only=False)
+        state = payload["model"] if isinstance(payload, dict) and "model" in payload else payload
+        missing, unexpected = self.model.load_state_dict(state, strict=False)
+        unexpected = [key for key in unexpected if not key.startswith("quality.")]
+        print(f"[init] {path}\n[init] missing={list(missing)}\n[init] unexpected={unexpected}")
+        if unexpected:
+            raise RuntimeError(f"warm start mismatch: {unexpected}")
+
     def get_criterion(self):
         return CombinedLoss(
             alpha=self.alpha,
             gamma=self.gamma,
             composition=self.criterion_composition,
             factor=self.factor,
+            soft_classification=self.criterion_params.get("soft_classification", False),
+            soft_classification_floor=self.criterion_params.get("soft_classification_floor", 0.0),
+            global_rank=self.criterion_params.get("global_rank", 0.0),
+            global_rank_margin=self.criterion_params.get("global_rank_margin", 1.0),
+            global_rank_k=self.criterion_params.get("global_rank_k", 256),
+            instance_max=self.criterion_params.get("instance_max", 0.0),
+            instance_iou=self.criterion_params.get("instance_iou", 0.9),
         )
 
     def get_scheduler(self, name, optimizer):
@@ -623,6 +743,16 @@ class Experiment:
                         self.device,
                         non_blocking=self.non_blocking_transfer,
                     )
+                if self.instance_replace > 0.0:
+                    v_, a_, l_ = replace_one_instance(
+                        data_adjusted["video_features"], data_adjusted["audio_features"],
+                        data_adjusted["labels"], self.instance_replace)
+                    data_adjusted["video_features"], data_adjusted["audio_features"], data_adjusted["labels"] = v_, a_, l_
+                if self.instance_dropout > 0.0:
+                    v_, a_, l_ = drop_one_instance(
+                        data_adjusted["video_features"], data_adjusted["audio_features"],
+                        data_adjusted["labels"], self.instance_dropout)
+                    data_adjusted["video_features"], data_adjusted["audio_features"], data_adjusted["labels"] = v_, a_, l_
                 with stage(monitor, "forward", gpu=True):
                     p, z = self.model([data_adjusted["video_features"], data_adjusted["audio_features"]])
                 self.optimizer.zero_grad()
@@ -814,8 +944,19 @@ class Experiment:
                         workers=self.workers,
                         performance=self.performance,
                     )
+                    # 快跑支持：按 split 截断视频数，便于本地小规模验证整条链路。
+                    # 默认不设 = 使用完整 split，行为与之前逐位一致。
+                    _train_limit = os.environ.get("AUVIRE_TRAIN_LIMIT")
+                    if _train_limit:
+                        for _split in ("train", "val"):
+                            if _split in self.loaders:
+                                _videos = self.loaders[_split].dataset.videos
+                                self.loaders[_split].dataset.videos = _videos[: int(_train_limit)]
                     self.model = self.get_model()
                     self.model.to(self.device)
+                    # Warm start before the optimizer exists: post-hoc arms keep a
+                    # fresh optimizer/scheduler, which is what "re-train 2ep" means.
+                    self._load_initial_weights()
                     self.optimizer = self.get_optimizer(self.optimizer_name)
                     self.scheduler_dict = {
                         "name": self.scheduler_name,
