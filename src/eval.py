@@ -3,6 +3,8 @@ from src.post_process import soft_nms_torch_parallel
 from src.perf_monitor import stage, batches
 from src.datasets import pad_feature_batch
 
+import os
+
 import torch
 import numpy as np
 from sklearn.metrics import average_precision_score, roc_auc_score, accuracy_score
@@ -185,6 +187,7 @@ class Evaluation:
             proposals = soft_nms_torch_parallel(
                 self.predictions, self.sigma, self.t1, self.t2, self.fps, self.metrics_device
             )
+            self.predictions_proposals = proposals.detach().cpu()
         with stage(self.perf_monitor, "metrics", always=True):
             if self.task == "tfl":
                 self.compute_tfl_metrics(proposals)
@@ -217,10 +220,36 @@ class Evaluation:
 
     def transform_predictions(self):
         idx = torch.arange(0, self.max_length).to(self.metrics_device)
+        # AUVIRE_FINE_ONLY=1：只保留 stride=1 两级的提案，用于检验粗层（2/4 帧步长）
+        # 是否稀释 AP@0.95。默认关闭，不改变任何既有行为。
+        fine_only = os.environ.get("AUVIRE_FINE_ONLY", "").strip().lower() in {"1", "true", "yes"}
+        # AUVIRE_LEVEL_SCALE="w1,w2,w3,w4"：按级乘到置信度上，用于检验粗层提案的排序是否被
+        # 系统性高估（0 训练成本的 level-aware 重打分）。默认关闭。
+        score_scale = None
         if isinstance(self.predictions, list):
-            idx = torch.cat([idx[:: self.factor[i]] for i, _ in enumerate(self.predictions)])
+            strides = [self.factor[i] for i, _ in enumerate(self.predictions)]
+            widths = [tensor.shape[1] for tensor in self.predictions]
+            idx = torch.cat([idx[:: stride] for stride in strides])
             self.predictions = torch.cat(self.predictions, dim=1)
-        self.predictions[:, :, 0] = torch.sigmoid(self.predictions[:, :, 0])
+            if fine_only:
+                keep = torch.cat([torch.full((width,), stride == 1, dtype=torch.bool)
+                                  for stride, width in zip(strides, widths)]).to(self.metrics_device)
+                idx, self.predictions = idx[keep], self.predictions[:, keep]
+            weights = [w.strip() for w in os.environ.get("AUVIRE_LEVEL_SCALE", "").split(",") if w.strip()]
+            if weights and len(weights) == len(widths):
+                columns = [torch.full((width,), float(w)) for w, width in zip(weights, widths)]
+                score_scale = torch.cat(columns).to(self.metrics_device)
+                if fine_only:
+                    score_scale = score_scale[keep]
+        probability = torch.sigmoid(self.predictions[:, :, 0])
+        if self.predictions.shape[2] > 3:
+            # Defensive: a checkpoint from an older arm may carry extra scoring
+            # columns. Reduce to the historical 3-column layout so that soft-NMS,
+            # AP and AR always see the same tensor shape.
+            self.predictions = self.predictions[:, :, :3].contiguous()
+        self.predictions[:, :, 0] = probability
+        if score_scale is not None:
+            self.predictions[:, :, 0] = self.predictions[:, :, 0] * score_scale
         self.predictions[:, :, 1] = torch.clamp(idx - self.predictions[:, :, 1], min=0.0)
         self.predictions[:, :, 2] = torch.clamp(idx + self.predictions[:, :, 2], max=self.max_length)
         _, indexes = torch.sort(self.predictions[:, :, 0], dim=1, descending=True)
