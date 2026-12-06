@@ -80,3 +80,46 @@ ARM=ft2_noq_lr25 bash scripts/run_arm.sh
 | 9 个已删探针脚本 + 2026-11-25 交接记忆 | `vault/90-归档/scripts-trimmed-20261128.zip` |
 | 仓库全历史 bundle（127MB，25 refs） | `vault/90-归档/auvire-20261128-full.bundle` |
 | 否定空间（9 族被否证的细节） | vault `20-实验记录/`、`10-创新点/` 各卡 + 上述 zip |
+
+## 7 创新点4（N5）否证摘要（2026-12-06 并入，原 docs/n5 编号文档已删）
+
+- 判定：九臂全部未过 §14.1 路径B；最佳 `n5_glr_c2` = 85.2139，Δ −0.367 vs 同树对照 `n5_ctrl` 85.5810；
+  同树 scratch 对照 84.4292 逐位等于历史 S1 84.429（证明未混入其它变量）。
+- 三条可复用结论：① 剩余 +7.7pp 中 +5.54pp 全在 342 条双伪造段视频；② 双段第 2 段框 IoU≥0.95 仅 47.4%（第 1 段 97.1%）⇒ 瓶颈是框精度；③ NMS 入选损失 20.1pp（67.5%→47.4%），oracle 选择上界 +2.40pp。
+- 摘要与开关：`docs/n5/README.md`；全文：vault `创新点4-完整档案`；证据：`/3240608030/auvire-n5`。
+
+## 9 2026-12-06 新轮次只读诊断（R1，无训练，口径 3k test / 臂 ft2_lr25）
+
+| 项 | 值 | 出处 |
+|---|---:|---|
+| 复算 AP@0.5/0.75/0.95 | 98.825 / 96.393 / 85.767 | `results/diag/dup_ft2lr25_3k.json`（与原 n5b json 逐位相同） |
+| 高分（≥0.99）提案 precision@IoU0.95 | 95.80%（2169 → 2078） | 同上 |
+| NMS 后好框覆盖 | 90.24%（9.76% 的 GT 无 IoU>0.95 提案） | 同上 |
+| NMS 前好框覆盖 | 97.78% | `results/diag/n5b_ft2lr25_3k.json` |
+| oracle FP 过滤上限 | +1.49pp（AP@0.95 87.25） | dedup json |
+| 只留 TP 上限 | +4.43pp（90.20） | 同上 |
+| IoU≥0.7 聚类去重 | −1.98pp（83.78） | 同上 |
+
+结论：**"重复高分误报"假设被预注册条件证伪**（95.8% ≥ 90%），集合匹配/一对一分派族不进实现；
+剩余 ≥1pp 缺口定位到 **NMS 吞掉 7.54pp 好框**（提案生成/解码侧）。
+
+## 10 2026-12-06 R2：三组 V3 判别（只读，3k / ft2_lr25，基线与官方逐位同）
+
+| 实验 | 结果 | 脚本/JSON |
+|:--|:--|:--|
+| D1 高分误报 | score≥0.99 提案 precision@0.95 = 95.80% ⇒ 误报假设证伪 | `scripts/diag_dup.py` / `dup_ft2lr25_3k.json` |
+| D2 解码变体 | NMS IoU0.6/0.7 +0.10/+0.20、sigma0.3 −0.61、不抑制 +0.18、WBF −2.6/−3.0、峰值提案 0 分、单尺度 84.0-85.2 | `scripts/diag_proto.py` / `proto_ft2lr25_3k.json` |
+| D3 簇内序 oracle | 只重排簇内分数：AP@0.95 85.77→**90.39（+4.62）**，AP@0.75 +1.03、AP@0.5 +0.18；阈值 0.7 分簇 +4.13；全域 oracle 93.50 | `scripts/diag_rank_probe.py` / `rankprobe_ft2lr25_3k.json` |
+
+结论：AP@0.95 的缺口是**近重复簇内谁压制谁**（soft-NMS 语义），解码侧无解（D2 全灭），训练侧簇内序监督（C-ORD，0 参数）是唯一过 V3 的候选。
+
+## 11 2026-12-06 R3：C-ORD 实现与启动（服务器唯一写面）
+
+- 可学性判别 `scripts/diag_ord_probe.py`→`results/diag/ordprobe_ft2lr25_3k.json`：簇内（IoU≥0.5，score≥0.3）Kendall τ 均值 **0.0398**、中位 0.0423、违反率 **46.9%**（356 万对），τ≥0.9 的簇仅 1.27% ⇒ **序与 IoU 几乎无关，可学**。
+- 补丁（`cp -n` 备份在 `.bak_20261206_cord/`）：
+  - `src/losses.py`：`CombinedLoss.__init__` 增 4 个参数（`ordinal_weight/margin/iou_min/gap`，默认 0/0.05/0.5/0.02）；新增 `ordinal()`（重叠对 ≤0.5 IoU、|ΔIoU|≥0.02、只取正帧、上三角）+ `ordinal_loss()` 逐尺度；`forward` 末 `if self.l_ord: loss += l_ord * ordinal_loss`。
+  - `src/training.py` `get_criterion` 透传 `ordinal_weight/ordinal_margin`。
+  - `scripts/train.py` 增开关 `AUVIRE_ORD`（权重）、`AUVIRE_ORD_MARGIN`，**默认关**。
+- L7 等价（CPU 单测 `/tmp/l7_cord.py`）：旧模块 vs 新模块同输入同 seed，`old=0.558674335480 new=0.558674335480 equal=True`（**逐位相同**）；开 `ordinal_weight=0.1` 时 loss 有限、score 通道有新梯度。
+- 冒烟：`AUVIRE_TRAIN_LIMIT=64 AUVIRE_EPOCHS=1 AUVIRE_ORD=0.1` 跑通（epoch 0:00:01）；末尾 64 条切片下 test 报 `complete batch is invalid`（切片口径问题，与机制无关）。
+- 正式臂（后台）：`ARM=cord_s1_2ep AUVIRE_FOLDER=ckpt/cord_s1_2ep AUVIRE_INIT_CKPT=ckpt/s1_softcls/*.pth AUVIRE_LR=2.5e-4 AUVIRE_ORD=0.1 AUVIRE_QUALITY=0 AUVIRE_EPOCHS=2 AUVIRE_LABEL_MODE=continuous`；epoch 0 用时 10:46。对照 = `ft2_noq_lr25`（同协议、ORD 关）85.58。

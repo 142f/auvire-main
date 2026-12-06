@@ -16,17 +16,20 @@
 
 | 项 | 值 |
 |---|---|
-| 本地仓库 | `E:\Project\auvire-main`，分支 **`main` @ `135b1c5`**（2026-11-30 用 merge --no-ff 并入 创新点1→4 全部节点），**唯一主展示分支** |
-| GitHub | `142f/auvire-main`，default `main`（已复核 symref=refs/heads/main）；`main`(135b1c5) + 历史分支 `feat/n5`(3c80757)、`feat/s1-only`(967c1ab) |
+| 本地仓库 | `E:\Project\auvire-main`，分支 **`main` @ `edf2b9b`**（2026-11-30 merge --no-ff 并入 创新点1→4；2026-12-06 重写 967c1ab/3c80757 提交信息，树未变，见 tag `pre-msg-rewrite-20261206`=旧 4d58f40），**唯一主展示分支** |
+| GitHub | `142f/auvire-main`，default `main`；`main`(4d58f40，本地已重写为 edf2b9b、**未推送**) + 历史分支 `feat/s1-only`(967c1ab，本地 94b4728)；`feat/n5` 已于 2026-12-06 删除（本地+远端，提交仍在 main 历史） |
 | tag | `archive/maqs`(b98f280, MAQS 全史)、本地 `baseline-probe`(5e21901) |
 | 恢复 MAQS | `git push origin archive/maqs:refs/heads/feat/maqs` |
 | 服务器 | `ssh root@10.252.18.70 -p 30356`（密码认证），单机 GPU |
 | 代码目录 | `/3240608030/auvire-main`（无 .git，CRLF，代码=b98f280，S1+MAQS 同时开）；`/3240608030/auvire-main-maqs`（S1 证据 + 创新臂） |
+| **唯一可写面** | **`/3240608030/auvire-main-maqs`**（2026-12-06 用户锁定）；`/3240608030/auvire-main` **只读禁写**，`data/` 禁删禁移 |
+| **代码流向（单向门）** | 创新代码只在服务器 maqs 上写；**§14 验收全绿后**才 server→local 回灌 + commit；未验收禁止落本地 |
+| **编排控制面** | 服务器 `maqs/AGENT_ORCHESTRATION.md`（本地同名镜像）；状态机/禁区/沉睡轮询/验收阈值以它为准 |
 | 提交纪律 | `ARM` 只管日志目录，**ckpt 目录必须 `AUVIRE_FOLDER=ckpt/<arm>`**（否则臂间互相覆盖/第二次运行秒退，vault 归档 D7-B36） |
 | 数据 | `/3240608030/auvire-main/data` = **210G，禁删**（maqs/data 是软链） |
 | 最佳臂 | **`ft2_noq_lr25`**（S1 权重再训 2ep，`AUVIRE_LR=2.5e-4`，`AUVIRE_QUALITY=0`，**0 参数，+6.3% 训练时**）：全量 test **85.58（+1.15 vs S1 84.43）**，AP@0.5 98.53 / @0.75 96.03 / AR@100 98.08；lr 1.5e-4(85.54)/2e-4(85.55)/2.5e-4(85.58) 三点连续过线 |
 | 归档 | `/3240608030/archive/`：`maqs_s1_evidence_20261125.tgz`(249M)、`main_s1_orig_20261125.tgz`(137M)、`sub_utils/` |
-| 已删 | `auvire-main-sub`（未跑的 R4 脚手架）、MAQS 18 个臂权重、`ckpt/s1_orig`、重复的 1.23G `base_lrs3_iter4.pt`（改软链） |
+| 已删 | `auvire-main-sub`（未跑的 R4 脚手架）、MAQS 18 个臂权重、`ckpt/s1_orig`、重复的 1.23G `base_lrs3_iter4.pt`（改软链）；`feat/n5` 分支（2026-12-06，本地+远端） |
 
 ## 3 版本节点
 
@@ -55,7 +58,7 @@
 
 ### 3.3 主线合并（2026-11-30，`merge --no-ff`，0 冲突）
 
-合并提交 **`135b1c5`**：`main`(978002e) ← `feat/n5`(3d8370b)。合并前 `main` 是 `feat/n5` 的祖先（`feat/n5..main` = 0 提交），故无冲突、无需 cherry-pick。
+合并提交 **`ae09772`**（重写前 `135b1c5`）：`main`(978002e) ← `feat/n5`(3d8370b→46e6721)。合并前 `main` 是 `feat/n5` 的祖先（`feat/n5..main` = 0 提交），故无冲突、无需 cherry-pick。
 
 | 序 | 提交 | 创新点归属 | 改数值 |
 |--:|---|---|---|
@@ -63,15 +66,15 @@
 | 1 | `5e21901` | 基础设施：只读边界诊断 + 解码开关（默认关），R1 基线臂复现必需 | 否 |
 | 2 | `4ebb57e` | 创新点2 S1 软分类目标 | 有（→84.43） |
 | 3 | `c46e742` | 文档：D1–D7 台账 | 否 |
-| 4 | `967c1ab` | 创新点3 收敛补训协议 F5b + 仓库裁剪 | 有（→85.58） |
-| 5 | `3c80757` | 创新点4 N5 九臂否证 + docs/n5（含删除 4 份失效 md） | 否 |
-| 6 | `3d8370b` | `chore: .gitignore` 补 `/.tmp/`、`.cache/` | 否 |
+| 4 | `94b4728`（原 967c1ab） | 创新点3 收敛补训协议 F5b + 仓库裁剪 | 有（→85.58） |
+| 5 | `8a0aae3`（原 3c80757） | 创新点4 N5 九臂否证 + docs/n5（含删除 4 份失效 md） | 否 |
+| 6 | `46e6721`（原 3d8370b） | `chore: .gitignore` 补 `/.tmp/`、`.cache/` | 否 |
 
 - 回滚锚点：tag `pre-merge-20261130`(=978002e)、bundle `vault/90-归档/pre-merge-20261130.bundle`（`git bundle verify` 通过）、`pre-merge-20261130.sha`。
-- 回滚：未推送 `git reset --hard pre-merge-20261130`；已推送 `git revert -m 1 135b1c5`。
+- 回滚：提交信息重写 → `git reset --hard pre-msg-rewrite-20261206`（旧 4d58f40）；仅回合并 → `git reset --hard pre-merge-20261130`；已推送则 `git revert -m 1 ae09772`。
 - 合并后校验：`git fsck` 无 error（仅 dangling）、`py -3 -m py_compile` 全通、`AUVIRE_*` 开关 22 处齐（`scripts/train.py` 17、`src/config.py` 1 行含 7 键）。
-- `feat/s1-only`、`feat/n5` 保留为历史分支（不删）；`delivery/f5b` 与 `feat/s1-only` tip 相同，无独立节点，未纳入。
-- 2026-11-30 追加：`项目系统分析与创新路线.md`（826 行）按用户要求**恢复**，blob `10f3b9a` 与 `967c1ab` 版本逐字节相同；同批删除的另 3 份（2 份性能优化 + 11-10 交接记忆）保持删除。
+- `feat/s1-only` 保留（tip 94b4728）；`feat/n5` 已于 2026-12-06 删除（本地+GitHub），其提交仍在 main 历史；`delivery/f5b` 与 `feat/s1-only` 同 tip，无独立节点，未纳入。
+- 2026-11-30 追加：`项目系统分析与创新路线.md`（826 行）按用户要求**恢复**，blob `10f3b9a` 与 `94b4728`（原 967c1ab）版本逐字节相同；同批删除的另 3 份（2 份性能优化 + 11-10 交接记忆）保持删除。
 
 ## 4 指标、证据与口径纪律
 
@@ -159,7 +162,7 @@ LAV-DF（`task=tfl`）一次评测由 `scripts/test.py:126-130` 输出 **8 个�
 | 解码先验 | 每视频 top-k 截断（k=1…10） | 79.63 → 84.02（单调升，k=101 = 84.22） | **否定**（多提案召回价值 > 精度代价） |
 | 分数变换 | z-score 归一化 / 保序秩惩罚 / 线性探针换头 | 77.54 / 83.95 / 77.07（各自基线 84.22/84.22/88.06） | **全部否证** |
 
-- **创新点5（N5，2026-11-29）**：9 个臂全部未过线 ⇒ **未成立**。但产出三条可复用的量化结论（证据见 `docs/n5/D10`、`D11`）：
+- **创新点5（N5，2026-11-29）**：9 个臂全部未过线 ⇒ **未成立**。但产出三条可复用的量化结论（证据见 `docs/n5/README.md` 与 vault 完整档案）：
   ① 全量 AP@0.95 的剩余 +7.7pp（85.8→oracle 93.5）里，**+5.54pp 全部在 342 条"双伪造段"视频**（单段只剩 +0.60）；
   ② 双段视频的第 2 段：框 IoU≥0.95 仅 **47.4%**（第 1 段 97.1%），且不是实例错认（vs 第 1 段 IoU 0.000、vs 并集 0.148）⇒ **瓶颈是框精度**，命中 §0.3 禁行的"亚帧边界精炼"；
   ③ 因此**在"不改边界"约束下该切片已无 ≥+1pp 的方法级杠杆**；唯一未闭合的合法面是"NMS 前有 67.5% 的段存在好框、NMS 后只剩 47.4%"（入选损失 20.1pp），但单独不足以过线。
@@ -203,7 +206,7 @@ python3 scripts/diag_boundary.py --json "$JC" --ckpt "$PC" --split test --limit 
 
 ## 11 文档地图
 
-`docs/F5b_证据链.md` —— 仓库内唯一台账（结论/全指标/复现命令/局限/归档指针）。D1 文献卡与 gap 矩阵、D2 代码-论文对齐、D3 问题清单、D4 创新提案、D5 结果总表与原始数字、D6 复现脚本、D7 失败与踩坑、D9 结项报告 **均已归档**：`vault/90-归档/auvire-docs-20261128.zip`。
+`docs/F5b_证据链.md` —— 仓库内唯一台账（结论/全指标/复现命令/局限/归档指针）；`docs/n5/README.md` —— 创新点4（N5）否证一页摘要（原 D1–D11 已于 2026-12-06 删除，全文在 vault）。D1 文献卡与 gap 矩阵、D2 代码-论文对齐、D3 问题清单、D4 创新提案、D5 结果总表与原始数字、D6 复现脚本、D7 失败与踩坑、D9 结项报告 **均已归档**：`vault/90-归档/auvire-docs-20261128.zip`。
 Obsidian 证据库：`D:\02-学习-笔记书籍与课程\obsidian笔记\Project Area\2auvire-实验过程保留`（实验卡/原始日志/创新点卡/选题矩阵）。
 交接记忆：vault `00-项目总览/2026-11-09_长期记忆.md`、`00-项目总览/2026-11-11_会话提炼_S1软分类目标.md`（仓库内 `对话记忆-*.md` 已于 2026-11-30 移出，归档在 vault `90-归档/仓库md-20261130/`）。
 
