@@ -42,6 +42,11 @@ def _append_epoch_stage(epoch, stage_name, seconds, **extra):
     return record
 
 
+def tal_schedule(base, epoch, warmup):
+    """TAL is off during the first `warmup` epochs (dense R1 assignment)."""
+    return bool(base) and int(epoch) >= int(warmup)
+
+
 class _EpochClock:
     """One perf_counter per stage boundary. The epoch line is the wall total."""
 
@@ -306,6 +311,11 @@ class Experiment:
         self.boundary_bins = int(cfg["model"].get("boundary_bins", 96))
         self.boundary_bin_size = float(cfg["model"].get("boundary_bin_size", 0.5))
         self.boundary_dfl_weight = float(self.criterion_params.get("boundary_dfl_weight", 0.25))
+        self.tal = bool(self.criterion_params.get("tal", False))
+        self.tal_alpha = float(self.criterion_params.get("tal_alpha", 1.0))
+        self.tal_beta = float(self.criterion_params.get("tal_beta", 2.0))
+        self.tal_topk = int(self.criterion_params.get("tal_topk", 8))
+        self.tal_warmup = int(self.criterion_params.get("tal_warmup", 5))
         if folder is not None:
             self.folder = folder
             self.filename = get_filename(cfg)
@@ -361,6 +371,10 @@ class Experiment:
             factor=self.factor,
             soft_classification=self.criterion_params.get("soft_classification", False),
             soft_classification_floor=self.criterion_params.get("soft_classification_floor", 0.0),
+            tal=self.tal,
+            tal_alpha=self.tal_alpha,
+            tal_beta=self.tal_beta,
+            tal_topk=self.tal_topk,
             boundary_dist=self.boundary_dist,
             boundary_bins=self.boundary_bins,
             boundary_bin_size=self.boundary_bin_size,
@@ -636,6 +650,10 @@ class Experiment:
     def train_one_epoch(self, epoch):
         start_epoch = datetime.datetime.now()
         clock = _EpochClock(epoch + 1)
+        # TAL warm-up: the first `tal_warmup` epochs keep the dense R1 assignment
+        # (bit-identical to OFF); from epoch `tal_warmup` on (0-based) the quality-
+        # aware top-k assignment and the soft alignment target are active.
+        self.criterion.tal = tal_schedule(self.tal, epoch, self.tal_warmup)
         monitor = getattr(self, "perf_monitor", None)
         audit = getattr(self, "regression_audit", None)
         self.model.train()

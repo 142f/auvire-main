@@ -77,6 +77,13 @@ class FocalLoss(nn.Module):
         return torchvision.ops.sigmoid_focal_loss(inputs, targets, self.alpha, self.gamma, self.reduction)
 
 
+def _iou_1d_offsets(pred_left, pred_right, gt_left, gt_right, eps: float = 1e-8):
+    """1-D IoU of predicted and GT intervals sharing the anchor's centre frame."""
+    inter = torch.minimum(pred_left, gt_left) + torch.minimum(pred_right, gt_right)
+    union = torch.maximum(pred_left, gt_left) + torch.maximum(pred_right, gt_right)
+    return inter / union.clamp(min=eps)
+
+
 class BCELoss(nn.Module):
     def __init__(self):
         super(BCELoss, self).__init__()
@@ -90,6 +97,7 @@ class CombinedLoss(nn.Module):
 
     def __init__(self, alpha, gamma, composition, factor, soft_classification=False,
                  soft_classification_floor=0.0,
+                 tal: bool = False, tal_alpha: float = 1.0, tal_beta: float = 2.0, tal_topk: int = 8,
                  boundary_dist=False, boundary_bins=96, boundary_bin_size=0.5, boundary_dfl_weight=0.25):
         super().__init__()
         self.alpha = alpha
@@ -107,6 +115,22 @@ class CombinedLoss(nn.Module):
         # so early training (where the regressor is still random and the IoU is ~0)
         # still teaches "this frame is fake" instead of "everything is real".
         self.soft_classification_floor = float(soft_classification_floor)
+        # TAL v1 (task-aligned learning, TOOD ICCV 2021 / Rank-DETR NeurIPS 2023):
+        # quality-aware top-k positive assignment + soft alignment target, 0 new
+        # parameters. Off by default; off (or eval/no_grad) is the legacy path.
+        self.tal = bool(tal)
+        self.tal_alpha = float(tal_alpha)
+        self.tal_beta = float(tal_beta)
+        self.tal_topk = int(tal_topk)
+        if self.tal:
+            if self.tal_alpha < 0.0 or self.tal_beta <= 0.0:
+                raise ValueError("tal_alpha must be >= 0 and tal_beta must be positive")
+            if self.tal_topk <= 0:
+                raise ValueError("tal_topk must be a positive integer")
+            if bool(boundary_dist):
+                raise ValueError("tal is mutually exclusive with boundary_dist")
+            if bool(soft_classification):
+                raise ValueError("tal is mutually exclusive with soft_classification")
         # BDR: decoupled start/end boundary distributions. Off by default; when
         # off the loss path below is exactly the legacy focal+diou(+sl1) path.
         self.boundary_dist = bool(boundary_dist)
@@ -194,10 +218,90 @@ class CombinedLoss(nn.Module):
         out.index_add_(0, rows, flat)
         return out / self.num_positives(targets)
 
+    def task_aligned_targets(self, input_, target_, factor):
+        """TAL v1: quality-aware top-k positive assignment + soft alignment target.
+
+        Every in-segment anchor is a candidate positive. For each GT segment the
+        alignment metric t = p^tal_alpha * q^tal_beta (p = sigmoid logit, q = 1-D
+        IoU between the anchor's decoded interval and the GT interval, both
+        detached) ranks the candidates, and the top-k anchors of that segment at
+        this pyramid level are kept. Kept anchors receive the detached soft target
+        t_hat = t / max(t) * max(q) over the kept set; the existing focal / DIoU /
+        smooth-L1 code then uses t_hat both as the classification target and as the
+        per-anchor regression weight, and its normaliser sum(t_hat) is the
+        alignment-metric normaliser of TOOD TAL. Anchors outside the top-k become
+        negatives (target 0). All quality/target values are computed under no_grad,
+        so neither the selection nor the target back-propagates.
+
+        Returns a new [B, T, 3] tensor: column 0 is t_hat (0 off the kept set),
+        columns 1:3 keep the GT offsets untouched.
+        """
+        pos = target_[:, :, 0] > 0
+        if not bool(pos.any()):
+            return target_
+        bn, tn = target_.shape[0], target_.shape[1]
+        with torch.no_grad():
+            eps = 1e-8
+            q = _iou_1d_offsets(
+                input_[:, :, 1].detach(), input_[:, :, 2].detach(),
+                target_[:, :, 1], target_[:, :, 2], eps,
+            )
+            s = torch.sigmoid(input_[:, :, 0].detach())
+            t = (s.clamp(min=eps) ** self.tal_alpha) * (q.clamp(min=0.0) ** self.tal_beta)
+            frame = torch.arange(tn, device=target_.device, dtype=target_.dtype) * float(factor)
+            start = torch.round((frame[None, :] - target_[:, :, 1]) * 100.0)
+            end = torch.round((frame[None, :] + target_[:, :, 2]) * 100.0)
+            vid = torch.arange(bn, device=target_.device, dtype=torch.long).unsqueeze(1)
+            # Quantise to 0.01 frame so one GT segment gets one key at every level.
+            # int64 throughout: vid * 1e12 would lose the low key bits in float32.
+            key = vid * 10 ** 12 + start.long() * 10 ** 6 + end.long()
+            key = torch.where(pos, key, torch.full_like(key, -1))
+            t = t.masked_fill(~pos, -1.0)
+            qf = q.masked_fill(~pos, 0.0)
+            kf = key.reshape(-1)
+            tf = t.reshape(-1)
+            qf = qf.reshape(-1)
+            # Group by (video, segment): sort by t descending, then stable-sort by
+            # key so each segment's anchors are contiguous in descending-t order.
+            o1 = torch.argsort(-tf, stable=True)
+            o2 = torch.argsort(kf[o1], stable=True)
+            order = o1[o2]
+            k_sorted = kf[order]
+            t_sorted = tf[order]
+            q_sorted = qf[order]
+            uniq, counts = torch.unique_consecutive(k_sorted, return_counts=True)
+            group_start = torch.cumsum(counts, 0) - counts
+            rank = torch.arange(kf.numel(), device=kf.device) - group_start.repeat_interleave(counts)
+            gid = torch.arange(uniq.numel(), device=kf.device).repeat_interleave(counts)
+            # t >= 0 selects real positives only (masked non-positives hold -1).
+            valid = t_sorted >= 0.0
+            top = (rank < self.tal_topk) & valid
+            sel = top
+            t_sel = t_sorted.masked_fill(~sel, 0.0)
+            q_sel = q_sorted.masked_fill(~sel, 0.0)
+            max_t = torch.zeros(uniq.numel(), device=kf.device).scatter_reduce_(
+                0, gid, t_sel, reduce="amax", include_self=True
+            )
+            max_q = torch.zeros(uniq.numel(), device=kf.device).scatter_reduce_(
+                0, gid, q_sel, reduce="amax", include_self=True
+            )
+            t_hat_sorted = torch.where(
+                sel,
+                t_sel / max_t.clamp(min=eps)[gid] * max_q[gid],
+                torch.zeros_like(t_sel),
+            )
+            t_hat = torch.zeros_like(tf)
+            t_hat[order] = t_hat_sorted
+            out = target_.clone()
+            out[:, :, 0] = t_hat.view(bn, tn)
+        return out
+
     def localization_loss(self, inputs, targets):
         losses = []
         for i, input_ in enumerate(inputs):
             target_ = targets[:, :: self.factor[i], :]
+            if self.tal and torch.is_grad_enabled():
+                target_ = self.task_aligned_targets(input_, target_, self.factor[i])
             loss_ = (
                 self.l_focal * self.focal(input_, target_)
                 + self.l_diou * self.diou(input_, target_)

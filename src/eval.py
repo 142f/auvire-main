@@ -100,6 +100,12 @@ class Evaluation:
         self._prediction_batches = None
         self.perf_monitor = perf_monitor
         self.regression_audit = regression_audit
+        # Read-only record of the TAL criterion switch (no effect on metrics;
+        # evaluation runs under no_grad, where TAL falls back to the dense path).
+        self.criterion_tal = bool(getattr(criterion, "tal", False))
+        self.criterion_tal_alpha = float(getattr(criterion, "tal_alpha", 1.0))
+        self.criterion_tal_beta = float(getattr(criterion, "tal_beta", 2.0))
+        self.criterion_tal_topk = int(getattr(criterion, "tal_topk", 8))
         # Provenance only: True when this Evaluation runs on EMA weights.
         self.weights_ema = bool(weights_ema) if weights_ema is not None else bool(getattr(model, "_auvire_ema", False))
 

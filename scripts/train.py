@@ -60,6 +60,18 @@ def main():
         cfg["ema"] = os.environ["AUVIRE_EMA"].strip().lower() in {"1", "true", "yes", "on"}
     if os.environ.get("AUVIRE_EMA_DECAY"):
         cfg["ema_decay"] = float(os.environ["AUVIRE_EMA_DECAY"])
+    if os.environ.get("AUVIRE_TAL"):
+        # Task-aligned learning v1: quality-aware top-k assignment + soft alignment
+        # target (0 new parameters, default off).
+        cfg["criterion"]["params"]["tal"] = os.environ["AUVIRE_TAL"].strip().lower() in {"1", "true", "yes", "on"}
+    if os.environ.get("AUVIRE_TAL_ALPHA"):
+        cfg["criterion"]["params"]["tal_alpha"] = float(os.environ["AUVIRE_TAL_ALPHA"])
+    if os.environ.get("AUVIRE_TAL_BETA"):
+        cfg["criterion"]["params"]["tal_beta"] = float(os.environ["AUVIRE_TAL_BETA"])
+    if os.environ.get("AUVIRE_TAL_TOPK"):
+        cfg["criterion"]["params"]["tal_topk"] = int(os.environ["AUVIRE_TAL_TOPK"])
+    if os.environ.get("AUVIRE_TAL_WARMUP"):
+        cfg["criterion"]["params"]["tal_warmup"] = int(os.environ["AUVIRE_TAL_WARMUP"])
     folder = os.environ.get("AUVIRE_FOLDER", "ckpt")
     e = Experiment(cfg=cfg, folder=folder, print_config=False, job_info=False)
     if os.environ.get("AUVIRE_PERF") == "1":

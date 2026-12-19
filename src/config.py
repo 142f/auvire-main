@@ -43,6 +43,7 @@ DEFAULT_LAVDF = {
         # dense. Set AUVIRE_SOFT_CLS=1 only to reproduce the historical S1 arm.
         "params": {"alpha": 0.98, "gamma": 2,
                    "soft_classification": False, "soft_classification_floor": 0.0,
+                   "tal": False, "tal_alpha": 1.0, "tal_beta": 2.0, "tal_topk": 8, "tal_warmup": 5,
                    "boundary_dfl_weight": 0.25},
     },
     "optimization": {
@@ -81,6 +82,7 @@ DEFAULT_AVDEEPFAKE1M = {
         "composition": ["focal", "diou", "rec"],
         "params": {"alpha": 0.98, "gamma": 2,
                    "soft_classification": False, "soft_classification_floor": 0.0,
+                   "tal": False, "tal_alpha": 1.0, "tal_beta": 2.0, "tal_topk": 8, "tal_warmup": 5,
                    "boundary_dfl_weight": 0.25},
     },
     "optimization": {
