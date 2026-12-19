@@ -20,6 +20,7 @@ DEFAULT_LAVDF = {
     "seeds": [1234567891],
     "epochs": 100,
     "patience": 10,
+    "ema": False, "ema_decay": 0.999,
     "dataset": {"name": "lavdf", "backbone": "avhubert", "params": {"max_length": 512, "partition": "whole"}},
     "dataloader": {"batch_size": 64, "workers": 8},
     "model": {
@@ -60,6 +61,7 @@ DEFAULT_AVDEEPFAKE1M = {
     "seeds": [0],
     "epochs": 100,
     "patience": 10,
+    "ema": False, "ema_decay": 0.999,
     "dataset": {"name": "avdeepfake1m", "backbone": "avhubert", "params": {"max_length": 512, "partition": "whole"}},
     "dataloader": {"batch_size": 64, "workers": 8},
     "model": {

@@ -100,6 +100,7 @@ def main():
                 "src/models.py",
                 "src/losses.py",
                 "src/eval.py",
+                "src/model_ema.py",
                 "src/training.py",
                 "src/datasets.py",
                 "src/metrics.py",

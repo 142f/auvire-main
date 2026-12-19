@@ -54,6 +54,12 @@ def main():
         # Measurement-only override: keep the .pth after training so the arm can be
         # re-inspected offline. Does not change any training numerics.
         cfg["delete_ckpt"] = False
+    if os.environ.get("AUVIRE_EMA"):
+        # Model-EMA: evaluate/save the exponential moving average of weights
+        # (detrex EMAHook adaptation; default off, 0 new trainable parameters).
+        cfg["ema"] = os.environ["AUVIRE_EMA"].strip().lower() in {"1", "true", "yes", "on"}
+    if os.environ.get("AUVIRE_EMA_DECAY"):
+        cfg["ema_decay"] = float(os.environ["AUVIRE_EMA_DECAY"])
     folder = os.environ.get("AUVIRE_FOLDER", "ckpt")
     e = Experiment(cfg=cfg, folder=folder, print_config=False, job_info=False)
     if os.environ.get("AUVIRE_PERF") == "1":

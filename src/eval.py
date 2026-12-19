@@ -64,6 +64,7 @@ class Evaluation:
         non_blocking_transfer=False,
         perf_monitor=None,
         regression_audit=None,
+        weights_ema=None,
     ):
         self.model = model
         self.loader = loader
@@ -99,6 +100,8 @@ class Evaluation:
         self._prediction_batches = None
         self.perf_monitor = perf_monitor
         self.regression_audit = regression_audit
+        # Provenance only: True when this Evaluation runs on EMA weights.
+        self.weights_ema = bool(weights_ema) if weights_ema is not None else bool(getattr(model, "_auvire_ema", False))
 
     def get_predictions(self):
         self.model.eval()

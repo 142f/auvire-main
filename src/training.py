@@ -18,6 +18,7 @@ from src.logger import Logger
 from src.losses import CombinedLoss
 from src.seed import seed_everything
 from src.perf_monitor import stage, batches
+from src.model_ema import ModelEMA
 
 _EPOCH_LOG = os.path.join("runs", "epoch_times.jsonl")
 
@@ -252,6 +253,11 @@ class Experiment:
         self.seeds = cfg["seeds"]
         self.epochs = cfg["epochs"]
         self.patience = cfg["patience"]
+        self.ema_enabled = bool(cfg.get("ema", False))
+        self.ema_decay = float(cfg.get("ema_decay", 0.999))
+        if self.ema_enabled and not (0.0 < self.ema_decay < 1.0):
+            raise ValueError("ema_decay must be in (0, 1)")
+        self.ema_model = None
         self.dataset = cfg["dataset"]["name"]
         self.backbone = cfg["dataset"]["backbone"]
         self.max_length = cfg["dataset"]["params"]["max_length"]
@@ -669,6 +675,8 @@ class Experiment:
                     audit.before_step(self, p, loss_)
                 with stage(monitor, "optimizer", gpu=True):
                     self.optimizer.step()
+                if self.ema_model is not None:
+                    self.ema_model.update(self.model)
                 if audit is not None:
                     audit.after_step(self)
                 should_sample_metric = (
@@ -689,8 +697,9 @@ class Experiment:
                     )
         clock.stop("train", batches=len(self.loaders["train"]))
 
+        eval_model = self.ema_model.module if self.ema_model is not None else self.model
         e = Evaluation(
-            model=self.model,
+            model=eval_model,
             loader=self.loaders["val"],
             criterion=self.criterion,
             device=self.device,
@@ -701,6 +710,7 @@ class Experiment:
             regression_audit=audit,
             progress_interval_batches=self.progress_interval_batches,
             non_blocking_transfer=self.non_blocking_transfer,
+            weights_ema=bool(self.ema_enabled),
         )
         _time_validation(e, clock)
         clock.finish()
@@ -747,7 +757,8 @@ class Experiment:
                 if improved:
                     best_score = current_score
                     best_epoch = epoch
-                    torch.save({"optimizer": self.optimizer.state_dict(), "model": self.model.state_dict()}, self.ckpt_path)
+                    saved_model = self.ema_model.state_dict() if self.ema_model is not None else self.model.state_dict()
+                    torch.save({"optimizer": self.optimizer.state_dict(), "model": saved_model}, self.ckpt_path)
 
                 flush_results = improved or (epoch + 1) % self.result_flush_interval_epochs == 0
                 self.logger.update(
@@ -805,6 +816,7 @@ class Experiment:
             phase="Test",
             progress_interval_batches=self.progress_interval_batches,
             non_blocking_transfer=self.non_blocking_transfer,
+            weights_ema=bool(self.ema_enabled),
         )
         e.compute_metrics()
         l = {"tloss": e.metrics["loss"]}
@@ -860,6 +872,7 @@ class Experiment:
                     # Warm start before the optimizer exists: post-hoc arms keep a
                     # fresh optimizer/scheduler, which is what "re-train 2ep" means.
                     self._load_initial_weights()
+                    self.ema_model = ModelEMA(self.model, decay=self.ema_decay) if self.ema_enabled else None
                     self.optimizer = self.get_optimizer(self.optimizer_name)
                     self.scheduler_dict = {
                         "name": self.scheduler_name,
