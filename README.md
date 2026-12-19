@@ -1,4 +1,8 @@
 # AuViRe
+
+> **项目状态（2026-12-20）**：本仓库在官方 AuViRe 复现代码之上，归档四项已完成创新点。创新点提交使用 `innov` 类型，与普通 `feat` / `fix` / `perf` / `chore` 区分：① 标签口径对齐（`innov(label)` `512cb6b`）；② C 族边界分布 DFL（`innov(bdr)` `b41cbf0`）；③ TAL v1（`innov(tal)` `c810e44`）；④ QPTA（`innov(qpta)` `7c7d9bf`）。EMA（`strategy(ema)` `0ba1c2d`）是独立训练策略，不占创新点编号。
+> 各项全量指标、原预注册阈值边界、默认开关与复现入口见 [docs/创新点与复现.md](docs/创新点与复现.md)。S1/S1-FT 不再列为创新点；软分类仅为默认关闭的历史兼容分支。`main` 默认硬目标 dense，可直接复现 R1 与创新点2—4。
+
 Implementation of WACV 2026 paper "AuViRe: Audio-visual Speech Representation Reconstruction for Deepfake Temporal Localization" by [Christos Koutlis](https://orcid.org/0000-0003-3682-408X) and [Symeon Papadopoulos](https://orcid.org/0000-0002-5441-7341), available at [https://arxiv.org/abs/2511.18993](https://arxiv.org/abs/2511.18993).
 
 ![auvire](https://github.com/mever-team/auvire/blob/main/auvire-architecture.jpg)
