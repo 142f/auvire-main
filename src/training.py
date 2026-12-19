@@ -316,6 +316,7 @@ class Experiment:
         self.tal_beta = float(self.criterion_params.get("tal_beta", 2.0))
         self.tal_topk = int(self.criterion_params.get("tal_topk", 8))
         self.tal_warmup = int(self.criterion_params.get("tal_warmup", 5))
+        self.qpta = bool(self.criterion_params.get("qpta", False))
         if folder is not None:
             self.folder = folder
             self.filename = get_filename(cfg)
@@ -371,6 +372,7 @@ class Experiment:
             factor=self.factor,
             soft_classification=self.criterion_params.get("soft_classification", False),
             soft_classification_floor=self.criterion_params.get("soft_classification_floor", 0.0),
+            qpta=self.qpta,
             tal=self.tal,
             tal_alpha=self.tal_alpha,
             tal_beta=self.tal_beta,
@@ -653,7 +655,7 @@ class Experiment:
         # TAL warm-up: the first `tal_warmup` epochs keep the dense R1 assignment
         # (bit-identical to OFF); from epoch `tal_warmup` on (0-based) the quality-
         # aware top-k assignment and the soft alignment target are active.
-        self.criterion.tal = tal_schedule(self.tal, epoch, self.tal_warmup)
+        self.criterion.tal = tal_schedule(self.tal or self.qpta, epoch, self.tal_warmup)
         monitor = getattr(self, "perf_monitor", None)
         audit = getattr(self, "regression_audit", None)
         self.model.train()

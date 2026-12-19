@@ -54,6 +54,9 @@ def main():
         # Measurement-only override: keep the .pth after training so the arm can be
         # re-inspected offline. Does not change any training numerics.
         cfg["delete_ckpt"] = False
+    if os.environ.get("AUVIRE_QPTA"):
+        # Quality-protected task alignment: TAL top-k + protected argmax-IoU anchor.
+        cfg["criterion"]["params"]["qpta"] = os.environ["AUVIRE_QPTA"].strip().lower() in {"1", "true", "yes", "on"}
     if os.environ.get("AUVIRE_EMA"):
         # Model-EMA: evaluate/save the exponential moving average of weights
         # (detrex EMAHook adaptation; default off, 0 new trainable parameters).

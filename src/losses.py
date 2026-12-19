@@ -98,6 +98,7 @@ class CombinedLoss(nn.Module):
     def __init__(self, alpha, gamma, composition, factor, soft_classification=False,
                  soft_classification_floor=0.0,
                  tal: bool = False, tal_alpha: float = 1.0, tal_beta: float = 2.0, tal_topk: int = 8,
+                 qpta: bool = False,
                  boundary_dist=False, boundary_bins=96, boundary_bin_size=0.5, boundary_dfl_weight=0.25):
         super().__init__()
         self.alpha = alpha
@@ -115,10 +116,18 @@ class CombinedLoss(nn.Module):
         # so early training (where the regressor is still random and the IoU is ~0)
         # still teaches "this frame is fake" instead of "everything is real".
         self.soft_classification_floor = float(soft_classification_floor)
+        # QPTA (quality-protected task alignment): TAL assignment + always protect
+        # the per-segment argmax-q anchor from score-driven exclusion; protected
+        # anchor gets target q (its own quality) instead of normalised t_hat.
+        # Separate switch qpta=True (does not enable TAL's unguarded assignment);
+        # master flag self.tal is kept for the shared warm-up/eval branch.
+        if bool(tal) and bool(qpta):
+            raise ValueError("tal and qpta are mutually exclusive; enable qpta alone")
+        self.tal_qpta = bool(qpta)
         # TAL v1 (task-aligned learning, TOOD ICCV 2021 / Rank-DETR NeurIPS 2023):
         # quality-aware top-k positive assignment + soft alignment target, 0 new
         # parameters. Off by default; off (or eval/no_grad) is the legacy path.
-        self.tal = bool(tal)
+        self.tal = bool(tal or qpta)
         self.tal_alpha = float(tal_alpha)
         self.tal_beta = float(tal_beta)
         self.tal_topk = int(tal_topk)
@@ -277,6 +286,14 @@ class CombinedLoss(nn.Module):
             valid = t_sorted >= 0.0
             top = (rank < self.tal_topk) & valid
             sel = top
+            protect = torch.zeros_like(top)
+            if self.tal_qpta:
+                q_valid = q_sorted.masked_fill(~valid, -1.0)
+                max_q_all = torch.full((uniq.numel(),), -1.0, device=kf.device).scatter_reduce_(
+                    0, gid, q_valid, reduce="amax", include_self=True
+                )
+                protect = valid & (q_sorted >= max_q_all[gid] - 1e-12)
+                sel = top | protect
             t_sel = t_sorted.masked_fill(~sel, 0.0)
             q_sel = q_sorted.masked_fill(~sel, 0.0)
             max_t = torch.zeros(uniq.numel(), device=kf.device).scatter_reduce_(
@@ -290,6 +307,10 @@ class CombinedLoss(nn.Module):
                 t_sel / max_t.clamp(min=eps)[gid] * max_q[gid],
                 torch.zeros_like(t_sel),
             )
+            if self.tal_qpta:
+                # Protected argmax-q anchor keeps its own quality as target even
+                # if s is tiny (the exact case that caused TAL v1 self-lock).
+                t_hat_sorted = torch.where(protect, q_sorted, t_hat_sorted)
             t_hat = torch.zeros_like(tf)
             t_hat[order] = t_hat_sorted
             out = target_.clone()

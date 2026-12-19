@@ -106,6 +106,7 @@ class Evaluation:
         self.criterion_tal_alpha = float(getattr(criterion, "tal_alpha", 1.0))
         self.criterion_tal_beta = float(getattr(criterion, "tal_beta", 2.0))
         self.criterion_tal_topk = int(getattr(criterion, "tal_topk", 8))
+        self.criterion_qpta = bool(getattr(criterion, "tal_qpta", False))
         # Provenance only: True when this Evaluation runs on EMA weights.
         self.weights_ema = bool(weights_ema) if weights_ema is not None else bool(getattr(model, "_auvire_ema", False))
 
