@@ -35,6 +35,14 @@ def main():
         cfg["criterion"]["params"]["soft_classification"] = os.environ["AUVIRE_SOFT_CLS"].strip().lower() in {"1", "true", "yes", "on"}
     if os.environ.get("AUVIRE_SOFT_FLOOR"):
         cfg["criterion"]["params"]["soft_classification_floor"] = float(os.environ["AUVIRE_SOFT_FLOOR"])
+    if os.environ.get("AUVIRE_BDR"):
+        # Boundary distribution regression: decoupled start/end DFL head (default off).
+        cfg["model"]["boundary_dist"] = os.environ["AUVIRE_BDR"].strip().lower() in {"1", "true", "yes", "on"}
+    if os.environ.get("AUVIRE_BDR_WEIGHT"):
+        cfg["criterion"]["params"]["boundary_dfl_weight"] = float(os.environ["AUVIRE_BDR_WEIGHT"])
+    if os.environ.get("AUVIRE_BDR_AUX"):
+        # Keep the original regression head; add the boundary distribution as an auxiliary head.
+        cfg["model"]["boundary_aux"] = os.environ["AUVIRE_BDR_AUX"].strip().lower() in {"1", "true", "yes", "on"}
     if os.environ.get("AUVIRE_INIT_CKPT"):
         # Warm start from an existing checkpoint (post-hoc arms only).
         cfg["init_checkpoint"] = os.environ["AUVIRE_INIT_CKPT"]

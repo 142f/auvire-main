@@ -1,6 +1,7 @@
 import torchvision
 import torch.nn as nn
 import torch
+import torch.nn.functional as F
 
 
 def ctr_diou_loss_1d(
@@ -88,7 +89,8 @@ class BCELoss(nn.Module):
 class CombinedLoss(nn.Module):
 
     def __init__(self, alpha, gamma, composition, factor, soft_classification=False,
-                 soft_classification_floor=0.0):
+                 soft_classification_floor=0.0,
+                 boundary_dist=False, boundary_bins=96, boundary_bin_size=0.5, boundary_dfl_weight=0.25):
         super().__init__()
         self.alpha = alpha
         self.gamma = gamma
@@ -105,6 +107,12 @@ class CombinedLoss(nn.Module):
         # so early training (where the regressor is still random and the IoU is ~0)
         # still teaches "this frame is fake" instead of "everything is real".
         self.soft_classification_floor = float(soft_classification_floor)
+        # BDR: decoupled start/end boundary distributions. Off by default; when
+        # off the loss path below is exactly the legacy focal+diou(+sl1) path.
+        self.boundary_dist = bool(boundary_dist)
+        self.boundary_bins = int(boundary_bins)
+        self.boundary_bin_size = float(boundary_bin_size)
+        self.boundary_dfl_weight = float(boundary_dfl_weight)
         self.factor = factor
         self.bce = BCELoss()
 
@@ -149,19 +157,56 @@ class CombinedLoss(nn.Module):
         den[den == 0] = 1
         return den
 
+    def boundary_distribution_loss(self, inputs, targets):
+        """DFL on decoupled per-frame start/end boundary distributions.
+
+        inputs: [B, T, 3 + 2*num_bins]; channels 3:3+B are start logits and
+        3+B:3+2B are end logits. targets: [B, T, 3] with target[:, :, 1:3] as
+        continuous left/right offsets in frames. Returns per-sample loss [B].
+        """
+        bins = self.boundary_bins
+        bin_size = self.boundary_bin_size
+        mask = targets[:, :, 0] > 0
+        if not bool(mask.any()):
+            return inputs.sum() * 0.0
+
+        def dfl(logits, y):
+            y = y.clamp(min=0.0, max=(bins - 1) * bin_size)
+            pos = y / bin_size
+            lo = pos.floor().long().clamp(min=0, max=bins - 1)
+            hi = (lo + 1).clamp(max=bins - 1)
+            w_hi = (pos - lo.to(y.dtype)).clamp(min=0.0, max=1.0)
+            w_lo = 1.0 - w_hi
+            logp = F.log_softmax(logits, dim=-1)
+            loss = -(
+                logp.gather(-1, lo.unsqueeze(-1)).squeeze(-1) * w_lo
+                + logp.gather(-1, hi.unsqueeze(-1)).squeeze(-1) * w_hi
+            )
+            return loss
+
+        start_logits = inputs[:, :, 3:3 + bins][mask]
+        end_logits = inputs[:, :, 3 + bins:3 + 2 * bins][mask]
+        left = targets[:, :, 1][mask]
+        right = targets[:, :, 2][mask]
+        flat = dfl(start_logits, left) + dfl(end_logits, right)
+        out = torch.zeros(inputs.shape[0], dtype=flat.dtype, device=flat.device)
+        rows = mask.nonzero(as_tuple=False)[:, 0]
+        out.index_add_(0, rows, flat)
+        return out / self.num_positives(targets)
+
     def localization_loss(self, inputs, targets):
-        return torch.stack(
-            [
-                (
-                    self.l_focal * self.focal(input_, targets[:, :: self.factor[i], :])
-                    + self.l_diou * self.diou(input_, targets[:, :: self.factor[i], :])
-                    + self.l_sl1 * self.smooth_l1(input_, targets[:, :: self.factor[i], :])
-                ).sum(dim=-1)
-                / self.num_positives(targets[:, :: self.factor[i], :])
-                for i, input_ in enumerate(inputs)
-            ],
-            dim=-1,
-        ).mean(dim=-1)
+        losses = []
+        for i, input_ in enumerate(inputs):
+            target_ = targets[:, :: self.factor[i], :]
+            loss_ = (
+                self.l_focal * self.focal(input_, target_)
+                + self.l_diou * self.diou(input_, target_)
+                + self.l_sl1 * self.smooth_l1(input_, target_)
+            ).sum(dim=-1) / self.num_positives(target_)
+            if self.boundary_dist:
+                loss_ = loss_ + self.boundary_dfl_weight * self.boundary_distribution_loss(input_, target_)
+            losses.append(loss_)
+        return torch.stack(losses, dim=-1).mean(dim=-1)
 
     def detection_loss(self, inputs, targets):
         alpha = 4

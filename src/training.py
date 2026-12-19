@@ -295,6 +295,11 @@ class Experiment:
         )
         self.non_blocking_transfer = bool(self.performance["non_blocking_transfer"])
         self.factor = [1] * self.encoder["nlayers"]["retain"] + [2 ** (i + 1) for i in range(self.encoder["nlayers"]["downsample"])]
+        self.boundary_dist = bool(cfg["model"].get("boundary_dist", False))
+        self.boundary_aux = bool(cfg["model"].get("boundary_aux", False))
+        self.boundary_bins = int(cfg["model"].get("boundary_bins", 96))
+        self.boundary_bin_size = float(cfg["model"].get("boundary_bin_size", 0.5))
+        self.boundary_dfl_weight = float(self.criterion_params.get("boundary_dfl_weight", 0.25))
         if folder is not None:
             self.folder = folder
             self.filename = get_filename(cfg)
@@ -319,6 +324,10 @@ class Experiment:
             model_type=self.model_type,
             factor=self.factor,
             device=self.device,
+            boundary_dist=self.boundary_dist,
+            boundary_aux=self.boundary_aux,
+            boundary_bins=self.boundary_bins,
+            boundary_bin_size=self.boundary_bin_size,
         )
 
     def _load_initial_weights(self):
@@ -346,6 +355,10 @@ class Experiment:
             factor=self.factor,
             soft_classification=self.criterion_params.get("soft_classification", False),
             soft_classification_floor=self.criterion_params.get("soft_classification_floor", 0.0),
+            boundary_dist=self.boundary_dist,
+            boundary_bins=self.boundary_bins,
+            boundary_bin_size=self.boundary_bin_size,
+            boundary_dfl_weight=self.boundary_dfl_weight,
         )
 
     def get_scheduler(self, name, optimizer):

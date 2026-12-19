@@ -204,10 +204,16 @@ class Evaluation:
             if self._prediction_batches is None:
                 self._prediction_batches = [[] for _ in predictions]
             for batches, prediction in zip(self._prediction_batches, predictions):
+                if prediction.shape[-1] > 3:
+                    # Boundary-distribution arms append logits after the 3 public
+                    # columns; metrics only need [score, left, right].
+                    prediction = prediction[:, :, :3]
                 batches.append(prediction.detach().cpu())
         else:
             if self._prediction_batches is None:
                 self._prediction_batches = []
+            if predictions.shape[-1] > 3:
+                predictions = predictions[:, :, :3]
             self._prediction_batches.append(predictions.detach().cpu())
 
     def _finalize_predictions(self):

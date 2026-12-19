@@ -32,6 +32,8 @@ DEFAULT_LAVDF = {
         "encoder": {"nlayers": {"retain": 2, "downsample": 2}, "fpn": True},
         "conv": {"use_ln": True, "use_rl": True, "use_do": False},
         "dropout": {"main": 0.1, "head": 0.5},
+        "boundary_dist": False, "boundary_bins": 96, "boundary_bin_size": 0.5,
+        "boundary_aux": False,
     },
     "criterion": {
         "composition": ["focal", "diou", "rec"],
@@ -39,7 +41,8 @@ DEFAULT_LAVDF = {
         # innovations. Disabled by default: R1 and innovations 2-4 use hard-target
         # dense. Set AUVIRE_SOFT_CLS=1 only to reproduce the historical S1 arm.
         "params": {"alpha": 0.98, "gamma": 2,
-                   "soft_classification": False, "soft_classification_floor": 0.0},
+                   "soft_classification": False, "soft_classification_floor": 0.0,
+                   "boundary_dfl_weight": 0.25},
     },
     "optimization": {
         "lr": 0.001,
@@ -69,11 +72,14 @@ DEFAULT_AVDEEPFAKE1M = {
         "encoder": {"nlayers": {"retain": 1, "downsample": 1}, "fpn": True},
         "conv": {"use_ln": True, "use_rl": True, "use_do": False},
         "dropout": {"main": 0.1, "head": 0.5},
+        "boundary_dist": False, "boundary_bins": 96, "boundary_bin_size": 0.5,
+        "boundary_aux": False,
     },
     "criterion": {
         "composition": ["focal", "diou", "rec"],
         "params": {"alpha": 0.98, "gamma": 2,
-                   "soft_classification": False, "soft_classification_floor": 0.0},
+                   "soft_classification": False, "soft_classification_floor": 0.0,
+                   "boundary_dfl_weight": 0.25},
     },
     "optimization": {
         "lr": 0.001,

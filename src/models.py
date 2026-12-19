@@ -848,6 +848,112 @@ class HeadModel(nn.Module):
         return [self.model[i](f) for i, f in enumerate(x)]
 
 
+class BoundaryDistributionHeadModule(nn.Module):
+    """Decoupled start/end boundary distributions for one pyramid level.
+
+    Output channels: [left_expectation, right_expectation, start_logits..., end_logits...].
+    """
+
+    def __init__(self, d_model, num_bins, bin_size, timesteps, use_ln, use_rl, use_do, dropout):
+        super().__init__()
+        self.model = nn.Sequential(
+            ConvBlock(
+                in_channels=d_model,
+                out_channels=d_model,
+                kernel_size=3,
+                stride=1,
+                padding="same",
+                timesteps=timesteps,
+                dropout=dropout,
+                use_ln=use_ln,
+                use_rl=use_rl,
+                use_do=use_do,
+            ),
+            ConvBlock(
+                in_channels=d_model,
+                out_channels=d_model,
+                kernel_size=3,
+                stride=1,
+                padding="same",
+                timesteps=timesteps,
+                dropout=dropout,
+                use_ln=use_ln,
+                use_rl=use_rl,
+                use_do=use_do,
+            ),
+        )
+        self.start_conv = nn.Conv1d(d_model, num_bins, kernel_size=3, padding="same")
+        self.end_conv = nn.Conv1d(d_model, num_bins, kernel_size=3, padding="same")
+        centers = torch.arange(num_bins, dtype=torch.float32) * float(bin_size)
+        self.register_buffer("bin_centers", centers)
+        with torch.no_grad():
+            # Start from a decaying prior around offset 0 (mean ~10 frames for
+            # 0.5-frame bins), instead of a uniform expectation of half the range.
+            prior = -0.1 * centers
+            self.start_conv.bias.copy_(prior)
+            self.end_conv.bias.copy_(prior)
+
+    def forward(self, x):
+        h = self.model(x)
+        start_logits = self.start_conv(h)
+        end_logits = self.end_conv(h)
+        p_start = torch.softmax(start_logits, dim=1)
+        p_end = torch.softmax(end_logits, dim=1)
+        centers = self.bin_centers.view(1, -1, 1)
+        left = (p_start * centers).sum(dim=1, keepdim=True)
+        right = (p_end * centers).sum(dim=1, keepdim=True)
+        return torch.cat((left, right, start_logits, end_logits), dim=1)
+
+class BoundaryAuxHeadModel(nn.Module):
+    """Auxiliary decoupled boundary logits head (DFL only; box path untouched)."""
+
+    def __init__(self, d_model, factor, num_bins, bin_size, max_length, fpn, use_ln, use_rl, use_do, dropout):
+        super().__init__()
+        self.fpn = fpn
+        self.model = nn.ModuleList(
+            [
+                BoundaryDistributionHeadModule(
+                    d_model=d_model,
+                    num_bins=num_bins,
+                    bin_size=bin_size,
+                    timesteps=max_length // f,
+                    use_ln=use_ln,
+                    use_rl=use_rl,
+                    use_do=use_do,
+                    dropout=dropout,
+                )
+                for f in factor
+            ]
+        )
+
+    def forward(self, x):
+        # Drop the expectation channels: the regression path stays the original head.
+        return [m(f)[:, 2:] for m, f in zip(self.model, x)]
+
+class BoundaryDistributionHeadModel(nn.Module):
+    def __init__(self, d_model, factor, num_bins, bin_size, max_length, fpn, use_ln, use_rl, use_do, dropout):
+        super().__init__()
+        self.fpn = fpn
+        self.model = nn.ModuleList(
+            [
+                BoundaryDistributionHeadModule(
+                    d_model=d_model,
+                    num_bins=num_bins,
+                    bin_size=bin_size,
+                    timesteps=max_length // f,
+                    use_ln=use_ln,
+                    use_rl=use_rl,
+                    use_do=use_do,
+                    dropout=dropout,
+                )
+                for f in factor
+            ]
+        )
+
+    def forward(self, x):
+        return [self.model[i](f) for i, f in enumerate(x)]
+
+
 class Model(nn.Module):
 
     def __init__(
@@ -866,6 +972,10 @@ class Model(nn.Module):
         model_type,
         factor,
         device,
+        boundary_dist=False,
+        boundary_aux=False,
+        boundary_bins=96,
+        boundary_bin_size=0.5,
     ):
         super().__init__()
         self.device = device
@@ -888,6 +998,10 @@ class Model(nn.Module):
         self.dropout_main = dropout["main"]
         self.dropout_head = dropout["head"]
         self.factor = factor
+        self.boundary_dist = bool(boundary_dist)
+        self.boundary_aux = bool(boundary_aux)
+        self.boundary_bins = int(boundary_bins)
+        self.boundary_bin_size = float(boundary_bin_size)
         self.reconstruction_model = ReconstructionModel(
             model_type=self.model_type["reconstruction"],
             input_dimension=self.input_dimension,
@@ -929,18 +1043,57 @@ class Model(nn.Module):
             dropout=self.dropout_head,
             final_relu=False,
         )
-        self.regression = HeadModel(
-            d_model=self.d_model,
-            factor=self.factor,
-            output_size=self.reg_output_size,
-            max_length=self.max_length,
-            fpn=self.fpn,
-            use_ln=self.use_ln,
-            use_rl=self.use_rl,
-            use_do=self.use_do,
-            dropout=self.dropout_head,
-            final_relu=True,
-        )
+        if self.boundary_dist and self.boundary_aux:
+            self.regression = HeadModel(
+                d_model=self.d_model,
+                factor=self.factor,
+                output_size=self.reg_output_size,
+                max_length=self.max_length,
+                fpn=self.fpn,
+                use_ln=self.use_ln,
+                use_rl=self.use_rl,
+                use_do=self.use_do,
+                dropout=self.dropout_head,
+                final_relu=True,
+            )
+            self.boundary_aux_head = BoundaryAuxHeadModel(
+                d_model=self.d_model,
+                factor=self.factor,
+                num_bins=self.boundary_bins,
+                bin_size=self.boundary_bin_size,
+                max_length=self.max_length,
+                fpn=self.fpn,
+                use_ln=self.use_ln,
+                use_rl=self.use_rl,
+                use_do=self.use_do,
+                dropout=self.dropout_head,
+            )
+        elif self.boundary_dist:
+            self.regression = BoundaryDistributionHeadModel(
+                d_model=self.d_model,
+                factor=self.factor,
+                num_bins=self.boundary_bins,
+                bin_size=self.boundary_bin_size,
+                max_length=self.max_length,
+                fpn=self.fpn,
+                use_ln=self.use_ln,
+                use_rl=self.use_rl,
+                use_do=self.use_do,
+                dropout=self.dropout_head,
+            )
+        else:
+            self.regression = HeadModel(
+                d_model=self.d_model,
+                factor=self.factor,
+                output_size=self.reg_output_size,
+                max_length=self.max_length,
+                fpn=self.fpn,
+                use_ln=self.use_ln,
+                use_rl=self.use_rl,
+                use_do=self.use_do,
+                dropout=self.dropout_head,
+                final_relu=True,
+            )
 
     def get_model_inputs(self, x):
         return x[0].permute((0, 2, 1)), x[1].permute((0, 2, 1))
@@ -1016,6 +1169,9 @@ class Model(nn.Module):
         # Outputs
         logits = self.classification(features)
         boundaries = self.regression(features)
+        if getattr(self, "boundary_aux_head", None) is not None:
+            aux = self.boundary_aux_head(features)
+            boundaries = [torch.cat((b, a), dim=1) for b, a in zip(boundaries, aux)]
         outputs = [torch.cat((l, b), dim=1).permute((0, 2, 1)) for l, b in zip(logits, boundaries)]
         return outputs, dissimilarity, features
 
